@@ -1,0 +1,8 @@
+pandas
+numpy
+scipy
+scikit-learn
+matplotlib
+streamlit
+python-dotenv
+langchain-google-genai
