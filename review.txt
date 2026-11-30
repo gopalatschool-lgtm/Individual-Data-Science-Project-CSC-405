@@ -1,0 +1,605 @@
+]633;E;{ ls -R src figures report data\x3b git log --oneline\x3b git status\x3b git remote -v\x3b cat README.md requirements.txt src/analysis.py src/app.py\x3b cat report/ai_log.json report/notes.json\x3b PYTHONPATH=src python - <<'EOF'\x3b } > review.txt 2>&1;b569da0e-f62e-4eea-8700-d9b0486ea1b7]633;Cdata:
+games.csv
+
+figures:
+fig1_owners.png
+fig2_genre.png
+fig3_price.png
+fig4_reviews.png
+fig5_year.png
+fig6_importance.png
+fig7_pred.png
+
+report:
+ai_log.json
+notes.json
+
+src:
+__pycache__
+analysis.py
+app.py
+use_groq.py
+
+src/__pycache__:
+analysis.cpython-314.pyc
+7e763fb Add data pipeline and Streamlit app
+On branch main
+Your branch is up to date with 'origin/main'.
+
+Changes not staged for commit:
+  (use "git add <file>..." to update what will be committed)
+  (use "git checkout -- <file>..." to discard changes in working directory)
+
+	modified:   README.md
+	modified:   requirements.txt
+	modified:   src/analysis.py
+	modified:   src/app.py
+
+Untracked files:
+  (use "git add <file>..." to include in what will be committed)
+
+	report/
+	review.txt
+	src/use_groq.py
+
+no changes added to commit (use "git add" and/or "git commit -a")
+origin	https://github.com/gopalatschool-lgtm/Individual-Data-Science-Project-CSC-405.git (fetch)
+origin	https://github.com/gopalatschool-lgtm/Individual-Data-Science-Project-CSC-405.git (push)
+# What is associated with a game's popularity on Steam?
+
+## Dataset
+https://www.kaggle.com/datasets/fronkongames/steam-games-dataset
+Download `games.csv` into `data/` (not committed because of its size).
+
+## Objective
+Find which factors are associated with a game's estimated owners, and test how well
+popularity can be predicted from information available at release.
+
+## Run
+    pip install -r requirements.txt
+    # create a file named .env containing: GROQ_API_KEY=your_key
+    streamlit run src/app.py
+
+## Structure
+`src/` code, `figures/` generated figures, `report/` AI log, notes and PDF, `data/` dataset.
+pandas
+numpy
+scipy
+scikit-learn
+matplotlib
+streamlit
+python-dotenv
+langchain-groq
+"""Data cleaning, statistics and modelling for the Steam project."""
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+from scipy import stats
+from sklearn.compose import ColumnTransformer
+from sklearn.dummy import DummyRegressor
+from sklearn.ensemble import GradientBoostingRegressor, RandomForestRegressor
+from sklearn.impute import SimpleImputer
+from sklearn.inspection import permutation_importance
+from sklearn.linear_model import LinearRegression
+from sklearn.metrics import mean_absolute_error, r2_score
+from sklearn.model_selection import KFold, cross_val_score, train_test_split
+from sklearn.pipeline import Pipeline
+
+DATA_PATH = Path(__file__).resolve().parents[1] / "data" / "games.csv"
+GENRES = ["Indie", "Action", "Casual", "Adventure", "Simulation", "Strategy", "RPG",
+          "Early Access", "Free To Play", "Sports", "Racing", "Massively Multiplayer"]
+# Only information that is (mostly) known when a game is released.
+FEATURES = (["Price", "release_year", "release_month", "Required age", "Windows",
+             "Mac", "Linux", "n_languages", "n_genres"]
+            + [f"genre_{g}" for g in GENRES])
+
+
+def load_raw(path=DATA_PATH):
+    cols = pd.read_csv(path, nrows=0).columns.tolist()
+    if "DiscountDLC count" in cols:  # missing comma in the source header
+        i = cols.index("DiscountDLC count")
+        cols[i:i + 1] = ["Discount", "DLC count"]
+    return pd.read_csv(path, header=0, names=cols, index_col=False)
+
+
+def owner_midpoint(s):
+    parts = s.str.replace(",", "").str.split(" - ", expand=True).astype(float)
+    return parts.mean(axis=1)
+
+
+def clean(raw):
+    """Return (clean data, log of rows removed at each step)."""
+    log = [("Raw data", 0, len(raw), "Header repaired: Discount / DLC count")]
+
+    def step(df, mask, name, why):
+        out = df[mask]
+        log.append((name, len(df) - len(out), len(out), why))
+        return out
+
+    df = step(raw, ~raw.duplicated("AppID"), "Duplicate AppID",
+              "Same game listed twice. Duplicate names are kept.")
+    df = step(df, ~df["Name"].fillna("").str.contains(r"\bplaytest\b", case=False),
+              "Playtests", "Test builds are not released products")
+    df = df.assign(owners_mid=owner_midpoint(df["Estimated owners"]))
+    df = step(df, df["owners_mid"] > 0, "Owners '0 - 0' or missing",
+              "No ownership estimate to predict")
+    dates = pd.to_datetime(df["Release date"], format="mixed", errors="coerce")
+    df = df.assign(release_date=dates)
+    df = step(df, df["release_date"].notna(), "Unreadable release date",
+              "Release year is a model feature")
+    df = df.copy()
+    df["log_owners"] = np.log10(df["owners_mid"])
+    df["release_year"] = df["release_date"].dt.year
+    df["release_month"] = df["release_date"].dt.month
+    df["n_languages"] = df["Supported languages"].fillna("").str.count(r"'[^']+'")
+    df.loc[df["n_languages"] == 0, "n_languages"] = np.nan  # imputed inside the pipeline
+    lists = df["Genres"].fillna("").map(lambda s: [g for g in s.split(",") if g])
+    df["n_genres"] = lists.str.len()
+    df["primary_genre"] = lists.str[0].fillna("Unknown")
+    for g in GENRES:
+        df[f"genre_{g}"] = lists.map(lambda x: int(g in x))
+    return df, pd.DataFrame(log, columns=["Step", "Removed", "Remaining", "Justification"])
+
+
+def outlier_table(df):
+    rows = []
+    for c in ["Price", "owners_mid", "Peak CCU", "Positive", "Negative",
+              "Average playtime forever"]:
+        q1, q3 = df[c].quantile([0.25, 0.75])
+        hi = q3 + 1.5 * (q3 - q1)
+        rows.append((c, hi, int((df[c] > hi).sum()), (df[c] > hi).mean() * 100, df[c].max()))
+    return pd.DataFrame(rows, columns=["Column", "IQR upper fence", "Count above",
+                                       "% above", "Maximum"])
+
+
+def kruskal_by_genre(df, min_n=200):
+    groups = [g["log_owners"].values for _, g in df.groupby("primary_genre") if len(g) >= min_n]
+    h, p = stats.kruskal(*groups)
+    n, k = sum(map(len, groups)), len(groups)
+    return {"H": h, "p": p, "groups": k, "n": n, "epsilon_squared": (h - k + 1) / (n - k)}
+
+
+def spearman_table(df):
+    rows = []
+    for c in ["Price", "Positive", "Negative", "Average playtime forever"]:
+        rho, p = stats.spearmanr(df[c], df["owners_mid"])
+        rows.append((c, rho, p, len(df)))
+    return pd.DataFrame(rows, columns=["Variable", "Spearman rho", "p-value", "n"])
+
+
+def train_models(df, seed=42):
+    X, y = df[FEATURES].astype(float), df["log_owners"]
+    Xtr, Xte, ytr, yte = train_test_split(X, y, test_size=0.2, random_state=seed)
+    models = {
+        "Mean predictor (reference)": DummyRegressor(),
+        "Linear Regression (baseline)": LinearRegression(),
+        "Random Forest": RandomForestRegressor(n_estimators=100, min_samples_leaf=20,
+                                               n_jobs=2, random_state=seed),
+        "Gradient Boosting": GradientBoostingRegressor(random_state=seed),
+    }
+    cv = KFold(3, shuffle=True, random_state=seed)
+    rows, fitted, preds = [], {}, {}
+    for name, model in models.items():
+        # The imputer sits inside the pipeline, so it only learns from training folds.
+        pipe = Pipeline([("impute", SimpleImputer(strategy="median")), ("model", model)])
+        cv_r2 = cross_val_score(pipe, Xtr, ytr, cv=cv, scoring="r2").mean()
+        pipe.fit(Xtr, ytr)
+        pred = pipe.predict(Xte)
+        rows.append((name, cv_r2, r2_score(yte, pred), mean_absolute_error(yte, pred)))
+        fitted[name], preds[name] = pipe, pred
+    res = pd.DataFrame(rows, columns=["Model", "CV R² (train)", "Test R²", "Test MAE (log10)"])
+    best = res.iloc[1:].sort_values("CV R² (train)", ascending=False)["Model"].iloc[0]
+    sample = Xte.sample(min(5000, len(Xte)), random_state=seed)
+    imp = permutation_importance(fitted[best], sample, yte.loc[sample.index],
+                                 n_repeats=5, random_state=seed)
+    importance = pd.Series(imp.importances_mean, index=FEATURES).sort_values(ascending=False)
+    return {"results": res, "best": best, "importance": importance,
+            "y_test": yte, "pred": preds[best], "n_train": len(Xtr), "n_test": len(Xte)}
+import json
+import os
+from datetime import datetime
+from pathlib import Path
+
+import matplotlib.pyplot as plt
+import pandas as pd
+import streamlit as st
+from dotenv import load_dotenv
+from langchain_groq import ChatGroq
+
+import analysis as a
+
+ROOT = Path(__file__).resolve().parents[1]
+LOG = ROOT / "report" / "ai_log.json"
+NOTES = ROOT / "report" / "notes.json"
+FIGS = ROOT / "figures"
+FIGS.mkdir(exist_ok=True)
+load_dotenv(ROOT / ".env")
+st.set_page_config(page_title="Steam Game Popularity", layout="wide")
+
+
+@st.cache_data
+def get_data():
+    raw = a.load_raw()
+    df, log = a.clean(raw)
+    missing = (raw.isna().mean() * 100).sort_values(ascending=False)
+    return raw.shape, missing[missing > 0], df, log
+
+
+@st.cache_resource
+def get_models(_df):
+    return a.train_models(_df)
+
+
+def read(path, default):
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else default
+
+
+def write(path, obj):
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(json.dumps(obj, indent=2, ensure_ascii=False), encoding="utf-8")
+
+
+def ask_llm(prompt):
+    model = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
+    return ChatGroq(model=model, timeout=60, max_retries=1).invoke(prompt).content
+
+
+def show(fig, filename, key):
+    fig.tight_layout()
+    fig.savefig(FIGS / filename, dpi=150)
+    st.pyplot(fig)
+    plt.close(fig)
+    note(key, "Your interpretation of this figure")
+
+
+def note(key, label):
+    notes = read(NOTES, {})
+    text = st.text_area(label, notes.get(key, ""), key=key, height=200)
+    if text != notes.get(key, ""):
+        notes[key] = text
+        write(NOTES, notes)
+
+
+@st.fragment
+def ai_panel(topic, context, question):
+    """Prompt -> response -> your evaluation, saved to report/ai_log.json."""
+    st.markdown("**AI assistant**")
+    prompt = st.text_area("Prompt (edit before sending)",
+                          f"{question}\n\nUse only these results:\n{context}", key=f"p_{topic}")
+    if st.button("Ask Groq", key=f"b_{topic}"):
+        try:
+            with st.spinner("Waiting for Groq..."):
+                st.session_state[f"r_{topic}"] = (prompt, ask_llm(prompt))
+        except Exception as e:
+            if "429" in str(e):
+                st.error("Groq rate limit reached. Wait a minute and try again.")
+            else:
+                st.error(f"Groq call failed: {e}")
+    if f"r_{topic}" in st.session_state:
+        sent, answer = st.session_state[f"r_{topic}"]
+        st.info(answer)
+        verdict = st.radio("Decision", ["Accepted", "Modified", "Rejected"],
+                           index=None, key=f"v_{topic}")
+        why = st.text_area("Why? (your own reasoning)", key=f"w_{topic}")
+        if st.button("Save to AI log", key=f"s_{topic}"):
+            if verdict and why.strip():
+                log = read(LOG, [])
+                log.append({"time": datetime.now().isoformat(timespec="minutes"),
+                            "topic": topic, "model": os.getenv("GROQ_MODEL", "openai/gpt-oss-120b"), "prompt": sent, "response": answer,
+                            "decision": verdict, "justification": why})
+                write(LOG, log)
+                st.success("Saved")
+            else:
+                st.warning("Choose a decision and explain why.")
+    for e in [e for e in read(LOG, []) if e["topic"] == topic]:
+        with st.expander(f"{e['decision']} · {e['time']}", expanded=True):
+            st.markdown(f"**Prompt**\n\n{e['prompt']}\n\n**Response**\n\n{e['response']}"
+                        f"\n\n**Decision: {e['decision']}.** {e['justification']}")
+
+
+if not a.DATA_PATH.exists():
+    st.error(f"Put games.csv at {a.DATA_PATH} (download link in README).")
+    st.stop()
+
+shape, missing, df, clog = get_data()
+
+st.title("What is associated with a game's popularity on Steam?")
+st.write("Research question: what factors are associated with a video game's success on "
+         "Steam, and can we predict its popularity using information available at release?")
+
+st.header("1. Dataset overview")
+st.markdown("Source: https://www.kaggle.com/datasets/fronkongames/steam-games-dataset")
+st.write(f"Raw data: {shape[0]:,} rows, {shape[1]} columns. After cleaning: {len(df):,} rows. "
+         "Target: log10 of the midpoint of the estimated owner range.")
+st.table(df[["Name", "Release date", "Estimated owners", "Price", "Genres"]].head())
+
+st.header("2. Cleaning, missing values and outliers")
+st.table(clog)
+st.subheader("Missing values in the raw data (%)")
+st.table(missing.round(1).rename("% missing").astype(str))
+st.write("Text, URL and score-rank columns are not used. Missing genres become 'Unknown'. "
+         "Missing language counts are filled with the training median.")
+out = a.outlier_table(df)
+st.subheader("Outliers (1.5 × IQR rule)")
+st.table(out.round(2))
+st.write("Outliers are kept: they are real hit games or real prices. The target is "
+         "log-transformed, and the tests are rank-based.")
+ai_panel("cleaning", f"{clog.to_string()}\n{out.to_string()}",
+         "Critique these cleaning and outlier decisions. What would you change and why?")
+
+st.header("3. Exploratory analysis")
+st.subheader("Descriptive statistics")
+st.table(df[["owners_mid", "Price", "Positive", "Negative",
+                 "Average playtime forever"]].describe().T.round(2))
+by_genre = (df.groupby("primary_genre")["owners_mid"].agg(["count", "median", "mean"])
+            .query("count >= 200").sort_values("mean", ascending=False))
+st.subheader("Group-by: first listed genre")
+st.table(by_genre.round(0))
+
+fig, ax = plt.subplots(figsize=(8, 4))
+df["owners_mid"].value_counts().sort_index().plot.bar(ax=ax)
+ax.set(title="Figure 1. Games per owner range", xlabel="Owner range midpoint",
+       ylabel="Games (log scale)", yscale="log")
+show(fig, "fig1_owners.png", "fig1")
+
+fig, ax = plt.subplots(figsize=(8, 4))
+by_genre["mean"].sort_values().plot.barh(ax=ax)
+ax.set(title="Figure 2. Mean estimated owners by first listed genre",
+       xlabel="Mean owners (midpoint)", ylabel="")
+show(fig, "fig2_genre.png", "fig2")
+
+fig, ax = plt.subplots(figsize=(8, 4))
+bands = pd.cut(df["Price"], [-0.01, 0, 5, 10, 20, 40, float("inf")],
+               labels=["Free", "$0-5", "$5-10", "$10-20", "$20-40", "$40+"])
+df.groupby(bands, observed=True)["owners_mid"].mean().plot.bar(ax=ax)
+ax.set(title="Figure 3. Mean estimated owners by price band", xlabel="Price",
+       ylabel="Mean owners")
+show(fig, "fig3_price.png", "fig3")
+
+fig, ax = plt.subplots(figsize=(8, 4))
+ax.hexbin(df["Positive"] + 1, df["owners_mid"], xscale="log", yscale="log",
+          gridsize=40, bins="log")
+ax.set(title="Figure 4. Positive reviews and estimated owners",
+       xlabel="Positive reviews + 1", ylabel="Owners (midpoint)")
+show(fig, "fig4_reviews.png", "fig4")
+
+yearly = df.groupby("release_year").agg(games=("AppID", "size"), mean=("owners_mid", "mean"))
+fig, axes = plt.subplots(1, 2, figsize=(10, 4))
+yearly["games"].plot(ax=axes[0], title="Figure 5a. Releases per year", ylabel="Games")
+yearly["mean"].plot(ax=axes[1], title="Figure 5b. Mean owners by release year",
+                    ylabel="Mean owners", logy=True)
+show(fig, "fig5_year.png", "fig5")
+
+st.header("4. Hypothesis tests (significance level 0.05)")
+kw = a.kruskal_by_genre(df)
+st.subheader("Kruskal-Wallis: popularity across genres")
+st.write("H0: the distribution of owners is the same in every first-listed genre group. "
+         "Why this test: it compares more than two independent groups without assuming "
+         "normality, which suits skewed, binned data. Each game is counted once.")
+st.write(f"H = {kw['H']:.1f}, p {'< 0.001' if kw['p'] < 0.001 else '= %.3f' % kw['p']}, groups = {kw['groups']}, n = {kw['n']:,}, "
+         f"epsilon² = {kw['epsilon_squared']:.4f}")
+note("kw", "Interpretation (consider effect size, not only p)")
+sp = a.spearman_table(df)
+st.subheader("Spearman correlation with estimated owners")
+st.write("H0 (one per variable): there is no monotonic association with estimated owners. "
+         "Why this test: it uses ranks, so it handles skew, outliers and ordered ranges.")
+st.table(sp.style.format({"Spearman rho": "{:.3f}", "p-value": "{:.3g}"}))
+note("sp", "Interpretation (association, not causation)")
+ai_panel("statistics", f"Kruskal-Wallis: {kw}\n{sp.to_string()}",
+         "Interpret these results, including effect sizes and limitations.")
+
+st.header("5. Machine learning")
+with st.spinner("Training models..."):
+    m = get_models(df)
+st.write(f"Split: random 80/20, seed 42 ({m['n_train']:,} train, {m['n_test']:,} test). "
+         "Preprocessing is fitted on training data only, and the best model is chosen "
+         "by 3-fold cross-validation on the training set.")
+st.write("Features: " + ", ".join(a.FEATURES))
+st.write("Leakage control: reviews, playtime, peak players, recommendations and scores are "
+         "excluded because they result from popularity. Limitation: price, languages and "
+         "genres are values at data collection and may have changed since release.")
+st.table(m["results"].round(3))
+st.write(f"Best model by cross-validation: {m['best']}")
+
+fig, ax = plt.subplots(figsize=(8, 5))
+m["importance"].head(10).sort_values().plot.barh(ax=ax)
+ax.set(title="Figure 6. Permutation importance (test sample)", xlabel="Drop in R²")
+show(fig, "fig6_importance.png", "fig6")
+
+fig, ax = plt.subplots(figsize=(8, 4))
+ax.scatter(m["y_test"], m["pred"], s=5, alpha=0.1)
+lim = [m["y_test"].min(), m["y_test"].max()]
+ax.plot(lim, lim, "k--")
+ax.set(title="Figure 7. Predicted vs actual (dashed = perfect)",
+       xlabel="Actual log10 owners", ylabel="Predicted log10 owners")
+show(fig, "fig7_pred.png", "fig7")
+ai_panel("models", f"{m['results'].to_string()}\n{m['importance'].head(10).to_string()}",
+         "Compare these models and explain what the results can and cannot show.")
+
+st.header("6. Conclusions")
+st.write("Limitations: owner counts are broad third-party estimates; marketing is not "
+         "measured; older games have had longer to gain owners; results show association only.")
+note("conclusion", "Your conclusions")[
+  {
+    "time": "2026-11-29T05:54",
+    "topic": "cleaning",
+    "model": "openai/gpt-oss-120b",
+    "prompt": "Critique these cleaning and outlier decisions. What would you change and why?\n\nUse only these results:\n                        Step  Removed  Remaining                                      Justification\n0                   Raw data        0     125855              Header repaired: Discount / DLC count\n1            Duplicate AppID        0     125855  Same game listed twice. Duplicate names are kept.\n2                  Playtests     8135     117720              Test builds are not released products\n3  Owners '0 - 0' or missing    16447     101273                   No ownership estimate to predict\n4    Unreadable release date        0     101273                    Release year is a model feature\n                     Column  IQR upper fence  Count above    % above       Maximum\n0                     Price            13.49         7790   7.692080  9.999800e+02\n1                owners_mid         72500.00        14174  13.995833  1.500000e+08\n2                  Peak CCU             0.00        19680  19.432623  1.013936e+06\n3                  Positive           146.00        16936  16.723115  7.642084e+06\n4                  Negative            40.00        16487  16.279759  1.173003e+06\n5  Average playtime forever            15.00        24217  23.912593  3.429544e+06",
+    "response": "**Overall impression**  \nThe cleaning pipeline is logical – it removes obvious non‑predictive rows (playtests, zero‑owner entries, unreadable dates) and flags extreme values with an IQR‑based upper‑fence rule. However, several of the decisions are either too blunt or could be refined to preserve useful information and reduce bias.\n\n---\n\n## 1. Duplicate AppID (Step 1)\n\n| Current decision | “Same game listed twice. Duplicate names are kept.” |\n|------------------|------------------------------------------------------|\n\n**Critique**  \n- **Why keep duplicate *names*?** The row‑level identifier is `AppID`. If two rows share the same `AppID` they truly represent the same product; keeping both inflates the weight of that game in the model.  \n- **What about “duplicate names” that are *different* AppIDs?** Those are legitimate separate releases (e.g., “Counter‑Strike” vs. “Counter‑Strike: Global Offensive”). Treating them as duplicates would be a mistake.\n\n**Suggested change**  \n- **Deduplicate on `AppID`** (the unique key). If two rows have the identical `AppID`, drop one (prefer the row with the most complete feature set).  \n- Keep all rows where the *name* is duplicated but the `AppID` differs – they are distinct products.\n\n**Why?**  \n- Prevents over‑representation of a single game, which would bias regression or tree‑based models.  \n- Retains genuine distinct titles that share a common name.\n\n---\n\n## 2. Playtests (Step 2)\n\n| Current decision | Remove 8 135 rows (≈ 6 % of raw) |\n|------------------|---------------------------------|\n\n**Critique**  \n- Playtests are indeed “not released products”, but they may contain valuable signals about *early* pricing, hype, or development cycles.  \n- Removing them outright discards any relationship between early‑access metrics and eventual success.\n\n**Suggested change**  \n- **Flag** these rows with a binary feature `is_playtest` instead of dropping them.  \n- If the downstream model is only meant to predict *released* titles, you can still train on the full set and later filter predictions, or train a separate “released‑only” model for final evaluation.\n\n**Why?**  \n- Keeps the data volume larger (helps models that benefit from more examples).  \n- Allows you to test whether playtest characteristics improve predictive power.\n\n---\n\n## 3. Owners “0 – 0” or missing (Step 3)\n\n| Current decision | Remove 16 447 rows (≈ 13 % of remaining) |\n|------------------|------------------------------------------|\n\n**Critique**  \n- Zero‑owner entries are likely *new* or *untracked* games. Their absence of an ownership estimate makes the target variable (e.g., sales) unobservable, but the row can still contribute to learning about *why* a game has no owners (e.g., price, release date, genre).  \n- Blanket removal may bias the sample toward more popular titles, inflating performance metrics.\n\n**Suggested change**  \n- **Impute** a minimal plausible ownership count (e.g., 1) or create a separate categorical flag `owner_missing`.  \n- Alternatively, keep the rows but treat `owners_mid` as a missing value and let the model handle it (tree‑based models can split on “missing”).\n\n**Why?**  \n- Preserves the distribution of early‑life games, which are often the most interesting for forecasting.  \n- Reduces selection bias toward “established” titles.\n\n---\n\n## 4. Unreadable release date (Step 4)\n\n| Current decision | Keep rows (0 removed) |\n|------------------|-----------------------|\n\n**Critique**  \n- The justification says “Release year is a model feature”, yet unreadable dates may be *completely missing* or malformed. If the year cannot be extracted, the row will have a missing value for a strong predictor.\n\n**Suggested change**  \n- **Parse** any partial information (e.g., month‑only, year‑only).  \n- If parsing fails, **impute** the most common year for that genre/platform or add a binary flag `release_date_missing`.  \n\n**Why?**  \n- Avoids losing a potentially valuable observation.  \n- Allows the model to learn that “unknown release year” itself may carry information (e.g., older, obscure titles).\n\n---\n\n## 5. Outlier detection (IQR upper‑fence only)\n\n| Column | Upper fence | % above | Max |\n|--------|------------|--------|------|\n| Price | 13.49 | 7.69 % | 999.98 |\n| owners_mid | 72 500 | 13.99 % | 150 000 000 |\n| Peak CCU | 0.00 | 19.43 % | 1 013 936 |\n| Positive | 146.00 | 16.72 % | 7 642 084 |\n| Negative | 40.00 | 16.28 % | 1 173 003 |\n| Avg playtime forever | 15.00 | 23.91 % | 3 429 544 |\n\n**Critique**  \n1. **Upper‑fence only** – Many distributions are heavily right‑skewed (price, owners, CCU, sentiment). Removing only the high tail ignores low‑value outliers (e.g., price = 0, owners = 1) that can also be problematic.  \n2. **Uniform IQR rule** – Applying the same multiplier (1.5 × IQR) to all variables assumes similar shape. For count‑type variables (owners, CCU) the variance grows with the mean, so a log‑scale or a different multiplier is more appropriate.  \n3. **High % flagged** – For several columns > 15 % of rows exceed the upper fence, suggesting the IQR rule is too aggressive for those features.  \n4. **No treatment described** – It’s unclear whether flagged rows are *removed*, *winsorized*, or *kept*. Removing > 20 % of the dataset (e.g., Avg playtime) would drastically shrink the sample.\n\n**Suggested change**  \n\n| Column | Revised handling |\n|--------|------------------|\n| **Price** | Keep all rows; apply **winsorization** at the 99th percentile (≈ $30) or log‑transform `log1p(price)`. This preserves rare high‑price premium games while reducing leverage. |\n| **owners_mid** | Because the distribution spans 1 → 150 M, **log‑transform** (`log1p(owners_mid)`) before outlier detection. Then flag values > 3 × IQR on the log scale (≈ > 10⁶ owners) and consider **capping** rather than deletion. |\n| **Peak CCU** | The upper fence of 0 indicates the IQR is zero (most games have 0 CCU). Instead, compute a **percentile‑based** threshold (e.g., 99.5th percentile) and cap values above it. |\n| **Positive / Negative sentiment** | Sentiment scores are bounded but can be extreme due to data‑scraping errors. Use **z‑score** (|z| > 3) on the *standardized* sentiment columns, then either correct (if obvious parsing error) or cap. |\n| **Average playtime forever** | This metric is heavily right‑skewed. Apply **log1p** transformation and then cap at the 99th percentile (≈ 200 h). Also consider a lower bound (e.g., > 0 min) to catch entries with “0 h” that may be data entry errors. |\n\n**Why these changes?**  \n\n- **Log‑transformation** stabilises variance and makes the IQR rule meaningful for multiplicative scales.  \n- **Winsorization / percentile caps** preserve the existence of extreme games (high‑budget AAA titles, niche “long‑play” simulators) while limiting their disproportionate influence on linear models.  \n- **Separate treatment for count vs. continuous variables** respects their statistical properties.  \n- **Lower‑fence checks** (e.g., negative prices, negative playtime) are currently absent; adding them would catch data‑entry glitches.\n\n---\n\n## 6. Missing‑value strategy (implicit)\n\nThe table shows no explicit handling of missing values beyond the owners‑zero removal. Other columns (e.g., `Positive`, `Negative`, `Peak CCU`) likely contain NAs.\n\n**Suggested addition**  \n\n- **Impute** with median (for numeric) or a “missing” category (for categorical).  \n- For tree‑based models, let the algorithm treat NAs as a separate branch – no imputation needed.  \n- Document the imputation method; it can affect model interpretability.\n\n---\n\n## 7. Documentation & Reproducibility\n\n- Record **the exact thresholds** (percentiles, log‑caps) used, not just “IQR upper fence”.  \n- Keep a **log of rows removed** (IDs, reason) so you can audit the impact on downstream performance.  \n\n---\n\n### TL;DR – What I would change\n\n| Step | Change | Rationale |\n|------|--------|-----------|\n| Duplicate AppID | Deduplicate on `AppID`; keep name duplicates only if `AppID` differs. | Prevents over‑weighting the same game. |\n| Playtests | Flag with `is_playtest` instead of dropping. | Retains potentially predictive early‑access signals. |\n| Owners = 0 / missing | Impute a minimal count or add a `owner_missing` flag. | Reduces selection bias toward popular titles. |\n| Unreadable release date | Parse partial dates; if impossible, add `release_date_missing` flag. | Keeps rows that may still be useful. |\n| Outliers | Use log‑transform + percentile caps (winsorization) for price, owners, CCU, playtime; z‑score caps for sentiment; consider lower‑fence checks. | Handles heavy right‑skew, avoids discarding > 15 % of data, preserves extreme but real observations. |\n| Missing values elsewhere | Median imputation or “missing” category, or let tree models handle NAs. | Ensures a complete feature matrix. |\n| Documentation | Store exact thresholds and row‑IDs removed. | Enables reproducibility and impact analysis. |\n\nImplementing these refinements should give you a cleaner, less biased dataset while still preserving the rare but informative extreme cases that are often the most valuable for predictive modeling.",
+    "decision": "Accepted",
+    "justification": "good reason"
+  },
+  {
+    "time": "2026-11-29T22:17",
+    "topic": "statistics",
+    "model": "openai/gpt-oss-120b",
+    "prompt": "Interpret these results, including effect sizes and limitations.\n\nUse only these results:\nKruskal-Wallis: {'H': np.float64(1827.7331921290295), 'p': np.float64(0.0), 'groups': 12, 'n': 100015, 'epsilon_squared': np.float64(0.018166786917682764)}\n                   Variable  Spearman rho       p-value       n\n0                     Price     -0.041968  1.016329e-40  101273\n1                  Positive      0.575171  0.000000e+00  101273\n2                  Negative      0.577823  0.000000e+00  101273\n3  Average playtime forever      0.568469  0.000000e+00  101273",
+    "response": "**What the numbers are telling us**\n\n| Test / Variable | Statistic | p‑value | Sample size (n) | Effect‑size indicator |\n|-----------------|-----------|---------|-----------------|-----------------------|\n| **Kruskal‑Wallis** (12 groups) | H = **1 827.73** | **0.000** (reported as 0.0) | 100 015 | **ε² = 0.0182** |\n| **Spearman ρ** – *Price* | ρ = **‑0.042** | 1.0 × 10⁻⁴⁰ | 101 273 | Small (≈ |ρ| < 0.1) |\n| **Spearman ρ** – *Positive* | ρ = **0.575** | 0.000 | 101 273 | Medium‑large (≈ 0.5–0.6) |\n| **Spearman ρ** – *Negative* | ρ = **0.578** | 0.000 | 101 273 | Medium‑large (≈ 0.5–0.6) |\n| **Spearman ρ** – *Average playtime forever* | ρ = **0.568** | 0.000 | 101 273 | Medium‑large (≈ 0.5–0.6) |\n\n---\n\n## 1. Kruskal‑Wallis test (12 groups)\n\n* **Result** – The H‑statistic of **1 827.73** with a p‑value essentially **0** tells us that the distributions of the outcome variable differ **significantly** across the 12 groups. With > 100 k observations, even modest differences become statistically detectable.\n\n* **Effect size (ε²)** – Epsilon‑squared (ε²) is the non‑parametric analogue of η² for ANOVA.  \n  *ε² = 0.0182* means that **≈ 1.8 % of the total variance** in the dependent variable can be attributed to group membership.  \n  According to conventional benchmarks (small ≈ 0.01, medium ≈ 0.06, large ≈ 0.14), this is a **small** effect. In practical terms, while the groups are statistically distinct, the magnitude of those differences is modest.\n\n* **Interpretation** – The factor that defines the 12 groups (unspecified in the output) does influence the outcome, but it explains only a tiny fraction of the overall variability. Other variables—perhaps the ones examined with Spearman correlations—are likely to account for more of the observed variation.\n\n---\n\n## 2. Spearman rank‑order correlations\n\nSpearman’s ρ measures the monotonic association between two variables, ranging from –1 (perfect negative) to +1 (perfect positive). With > 100 k observations, the test is extremely powered, so even very small correlations reach conventional significance (p < .001). The **size of ρ**, not the p‑value, tells us about practical importance.\n\n| Variable | Direction & Strength | Practical meaning |\n|----------|---------------------|-------------------|\n| **Price** | **Negative, very weak** (ρ = ‑0.042). | As price increases, the outcome variable (unspecified) tends to **decrease slightly**, but the relationship is practically negligible. |\n| **Positive** | **Positive, medium‑large** (ρ = 0.575). | Higher scores on “Positive” are associated with substantially higher values of the outcome. This is a robust, practically meaningful association. |\n| **Negative** | **Positive, medium‑large** (ρ = 0.579). | Counter‑intuitively, the “Negative” measure also rises together with the outcome (ρ ≈ 0.58). This suggests that whatever “Negative” captures is not simply the opposite of “Positive”; both may be linked to the same underlying driver (e.g., overall engagement). |\n| **Average playtime forever** | **Positive, medium‑large** (ρ = 0.568). | Longer cumulative playtime is strongly associated with higher values of the outcome. |\n\n*All four correlations are **statistically significant** (p ≈ 0), but the **effect size** varies dramatically: price shows a trivial effect, whereas the other three variables show medium‑large effects that are likely to be of substantive interest.*\n\n---\n\n## 3. Putting the pieces together\n\n1. **Group differences (Kruskal‑Wallis)** are real but explain only about **2 %** of the variance.  \n2. **Three variables—Positive, Negative, and Average playtime forever—show strong monotonic relationships** (ρ ≈ 0.57–0.58) with the outcome, accounting for a much larger share of explained variance than the group factor.  \n3. **Price has a statistically detectable but practically negligible association** with the outcome.\n\nThus, if the goal is to understand what drives the outcome, the **continuous variables** (Positive, Negative, Average playtime) are far more informative than the categorical grouping factor.\n\n---\n\n## 4. Limitations of the presented analyses\n\n| Limitation | Why it matters | How it could affect interpretation |\n|------------|----------------|-------------------------------------|\n| **Non‑parametric test (Kruskal‑Wallis) assumes independent observations** | Violation (e.g., repeated measures, clustering) inflates Type I error. | The reported p = 0 may be overly optimistic if data are nested (e.g., users within games). |\n| **Effect‑size metric (ε²) is small** | ε² is a *global* measure; it does not tell which groups differ or the direction of differences. | Practical decisions (e.g., targeting a specific group) need post‑hoc pairwise comparisons, which are not shown. |\n| **Spearman ρ captures monotonic but not linear relationships** | If the true relationship is non‑monotonic, ρ may under‑ or over‑estimate association. | The reported ρ values could miss more complex patterns (e.g., curvilinear effects). |\n| **Large sample size drives tiny p‑values** | With > 100 k cases, even minuscule effects become “significant.” | Relying on p‑values alone can be misleading; the focus should be on the magnitude of ρ and ε², which we have done. |\n| **Potential confounding / omitted variables** | Correlation does not imply causation; a third variable could drive both the predictor and the outcome. | The strong positive correlations could be spurious if, for example, “Positive” and “Average playtime” both reflect overall user engagement. |\n| **Multiple testing not accounted for** | Four correlations were examined; without correction, the family‑wise error rate is inflated. | In this case the p‑values are astronomically low, so correction would not change significance, but it is still a methodological consideration. |\n| **Measurement reliability not reported** | Unreliable measures attenuate correlations (classical measurement error). | The true relationships could be stronger (or weaker) than observed. |\n| **Directionality ambiguous** | Correlation is symmetric; we cannot infer whether higher “Positive” leads to higher outcome, or vice‑versa. | Any causal claims would require longitudinal or experimental data. |\n\n---\n\n## 5. Practical take‑aways & next steps\n\n1. **Prioritise the three medium‑large correlates** (Positive, Negative, Average playtime) in any predictive model or intervention design; they capture the bulk of the systematic variance.  \n2. **Treat the group factor as a secondary contributor**—its small ε² suggests limited practical benefit from stratifying solely on that dimension.  \n3. **Investigate the nature of “Negative.”** Its positive correlation with the outcome hints at a construct overlap or a bidirectional relationship that merits deeper psychometric or factor‑analytic work.  \n4. **Consider multivariate modelling** (e.g., ordinal logistic regression, random‑effects models) to quantify the unique contribution of each predictor while accounting for the grouping structure.  \n5. **Validate findings on a hold‑out sample** to ensure that the observed associations are not artifacts of the massive dataset (e.g., data‑drift, sampling bias).  \n6. **Explore causal pathways** using longitudinal data or experimental manipulation (e.g., price changes, interventions to boost “Positive” sentiment) to move beyond correlation.  \n\n---\n\n### Bottom line\n\n- **Statistical significance** is overwhelming across all tests, driven by the huge sample size.  \n- **Effect sizes** tell the real story: the categorical grouping explains only a tiny fraction of variance (ε² ≈ 0.02), whereas three continuous variables each show **medium‑large monotonic relationships** (ρ ≈ 0.57).  \n- **Interpretation must focus on magnitude, not just p‑values**, and must acknowledge the non‑causal nature of the correlations and the modest explanatory power of the group factor.",
+    "decision": "Accepted",
+    "justification": "good"
+  }
+]{
+  "sp": ""
+}AppID                           int64
+Name                              str
+Release date                      str
+Estimated owners                  str
+Peak CCU                        int64
+Required age                    int64
+Price                         float64
+Discount                        int64
+DLC count                       int64
+About the game                    str
+Supported languages               str
+Full audio languages              str
+Reviews                           str
+Header image                      str
+Website                           str
+Support url                       str
+Support email                     str
+Windows                          bool
+Mac                              bool
+Linux                            bool
+Metacritic score                int64
+Metacritic url                    str
+User score                      int64
+Positive                        int64
+Negative                        int64
+Score rank                    float64
+Achievements                    int64
+Recommendations                 int64
+Notes                             str
+Average playtime forever        int64
+Average playtime two weeks      int64
+Median playtime forever         int64
+Median playtime two weeks       int64
+Developers                        str
+Publishers                        str
+Categories                        str
+Genres                            str
+Tags                              str
+Screenshots                       str
+Movies                        float64
+AppID                              0
+Name                               1
+Release date                       0
+Estimated owners                   0
+Peak CCU                           0
+Required age                       0
+Price                              0
+Discount                           0
+DLC count                          0
+About the game                  8462
+Supported languages                0
+Full audio languages               0
+Reviews                       113674
+Header image                      81
+Website                        75335
+Support url                    70560
+Support email                  22630
+Windows                            0
+Mac                                0
+Linux                              0
+Metacritic score                   0
+Metacritic url                121597
+User score                         0
+Positive                           0
+Negative                           0
+Score rank                    125815
+Achievements                       0
+Recommendations                    0
+Notes                         102545
+Average playtime forever           0
+Average playtime two weeks         0
+Median playtime forever            0
+Median playtime two weeks          0
+Developers                      8449
+Publishers                      8922
+Categories                      8966
+Genres                          8423
+Tags                           42502
+Screenshots                     6027
+Movies                        125855
+                        Step  Removed  Remaining                                      Justification
+0                   Raw data        0     125855              Header repaired: Discount / DLC count
+1            Duplicate AppID        0     125855  Same game listed twice. Duplicate names are kept.
+2                  Playtests     8135     117720              Test builds are not released products
+3  Owners '0 - 0' or missing    16447     101273                   No ownership estimate to predict
+4    Unreadable release date        0     101273                    Release year is a model feature
+                     Column  IQR upper fence  Count above    % above       Maximum
+0                     Price            13.49         7790   7.692080  9.999800e+02
+1                owners_mid         72500.00        14174  13.995833  1.500000e+08
+2                  Peak CCU             0.00        19680  19.432623  1.013936e+06
+3                  Positive           146.00        16936  16.723115  7.642084e+06
+4                  Negative            40.00        16487  16.279759  1.173003e+06
+5  Average playtime forever            15.00        24217  23.912593  3.429544e+06
+                             count           mean           std      min       25%       50%       75%           max
+owners_mid                101273.0  103828.167429  1.418400e+06  10000.0  10000.00  10000.00  35000.00  1.500000e+08
+Price                     101273.0       5.305949  1.179361e+01      0.0      0.99      2.99      5.99  9.999800e+02
+Positive                  101273.0    1265.325477  3.090534e+04      0.0      1.00     10.00     59.00  7.642084e+06
+Negative                  101273.0     204.899628  5.913211e+03      0.0      0.00      2.00     16.00  1.173003e+06
+Average playtime forever  101273.0     251.972006  1.234257e+04      0.0      0.00      0.00      6.00  3.429544e+06
+                       count   median           mean
+primary_genre                                       
+Accounting                16  10000.0   31562.500000
+Action                 41097  10000.0  162269.508723
+Adventure              21499  10000.0   61450.067445
+Animation & Modeling     318  10000.0   63522.012579
+Audio Production         128  10000.0   52031.250000
+Casual                 20382  10000.0   37430.330684
+Design & Illustration    183  10000.0   20245.901639
+Early Access              28  10000.0   43392.857143
+Education                168  10000.0   13095.238095
+Free To Play             546  35000.0  123397.435897
+Game Development          10  10000.0  168000.000000
+Gore                      33  10000.0   49545.454545
+Indie                   9661  10000.0   62262.188179
+Massively Multiplayer    120  35000.0  514208.333333
+Nudity                    51  10000.0   48529.411765
+Photo Editing             24  10000.0   15833.333333
+RPG                     1708  10000.0  187011.124122
+Racing                   502  10000.0  125986.055777
+Sexual Content            87  10000.0   17413.793103
+Simulation              2206  10000.0  136627.379873
+Software Training         41  10000.0   83292.682927
+Sports                   195  10000.0   58128.205128
+Strategy                1438  10000.0  168278.859527
+Unknown                  125  10000.0  166640.000000
+Utilities                311  10000.0   57106.109325
+Video Production          46  10000.0   15543.478261
+Violent                  347  10000.0   26757.925072
+Web Publishing             3  10000.0   10000.000000
+{'H': np.float64(1827.7331921290295), 'p': np.float64(0.0), 'groups': 12, 'n': 100015, 'epsilon_squared': np.float64(0.018166786917682764)}
+                   Variable  Spearman rho       p-value       n
+0                     Price     -0.041968  1.016329e-40  101273
+1                  Positive      0.575171  0.000000e+00  101273
+2                  Negative      0.577823  0.000000e+00  101273
+3  Average playtime forever      0.568469  0.000000e+00  101273
+                          Model  CV R² (train)   Test R²  Test MAE (log10)
+0    Mean predictor (reference)  -7.919724e-07 -0.000007          0.366939
+1  Linear Regression (baseline)   2.207682e-01  0.217494          0.303975
+2                 Random Forest   3.707920e-01  0.382080          0.256615
+3             Gradient Boosting   3.517387e-01  0.356226          0.268724
+Random Forest
+release_year                   0.427410
+n_languages                    0.230924
+Price                          0.060934
+genre_Casual                   0.036189
+genre_Free To Play             0.034682
+genre_RPG                      0.015294
+genre_Indie                    0.012986
+release_month                  0.010452
+Required age                   0.007575
+genre_Action                   0.005102
+n_genres                       0.003705
+genre_Strategy                 0.003600
+genre_Simulation               0.003316
+Linux                          0.002828
+genre_Adventure                0.001699
+Mac                            0.000972
+genre_Massively Multiplayer    0.000318
+genre_Early Access             0.000211
+genre_Sports                   0.000196
+genre_Racing                   0.000038
+Windows                        0.000000

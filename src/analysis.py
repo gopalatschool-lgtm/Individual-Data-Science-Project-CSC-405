@@ -4,13 +4,12 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 from scipy import stats
-from sklearn.compose import ColumnTransformer
 from sklearn.dummy import DummyRegressor
 from sklearn.ensemble import GradientBoostingRegressor, RandomForestRegressor
 from sklearn.impute import SimpleImputer
 from sklearn.inspection import permutation_importance
 from sklearn.linear_model import LinearRegression
-from sklearn.metrics import mean_absolute_error, r2_score
+from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
 from sklearn.model_selection import KFold, cross_val_score, train_test_split
 from sklearn.pipeline import Pipeline
 
@@ -92,8 +91,11 @@ def spearman_table(df):
     rows = []
     for c in ["Price", "Positive", "Negative", "Average playtime forever"]:
         rho, p = stats.spearmanr(df[c], df["owners_mid"])
-        rows.append((c, rho, p, len(df)))
-    return pd.DataFrame(rows, columns=["Variable", "Spearman rho", "p-value", "n"])
+        n = len(df)  # approximate 95% CI (Fisher z, Bonett-Wright standard error)
+        half = 1.96 * np.sqrt((1 + rho ** 2 / 2) / (n - 3))
+        lo, hi = np.tanh(np.arctanh(rho) + np.array([-half, half]))
+        rows.append((c, rho, lo, hi, p, n))
+    return pd.DataFrame(rows, columns=["Variable", "Spearman rho", "CI low", "CI high", "p-value", "n"])
 
 
 def train_models(df, seed=42):
@@ -103,7 +105,7 @@ def train_models(df, seed=42):
         "Mean predictor (reference)": DummyRegressor(),
         "Linear Regression (baseline)": LinearRegression(),
         "Random Forest": RandomForestRegressor(n_estimators=100, min_samples_leaf=20,
-                                               n_jobs=-1, random_state=seed),
+                                               n_jobs=2, random_state=seed),
         "Gradient Boosting": GradientBoostingRegressor(random_state=seed),
     }
     cv = KFold(3, shuffle=True, random_state=seed)
@@ -114,9 +116,10 @@ def train_models(df, seed=42):
         cv_r2 = cross_val_score(pipe, Xtr, ytr, cv=cv, scoring="r2").mean()
         pipe.fit(Xtr, ytr)
         pred = pipe.predict(Xte)
-        rows.append((name, cv_r2, r2_score(yte, pred), mean_absolute_error(yte, pred)))
+        rows.append((name, cv_r2, r2_score(yte, pred), mean_absolute_error(yte, pred),
+                     mean_squared_error(yte, pred) ** 0.5))
         fitted[name], preds[name] = pipe, pred
-    res = pd.DataFrame(rows, columns=["Model", "CV R² (train)", "Test R²", "Test MAE (log10)"])
+    res = pd.DataFrame(rows, columns=["Model", "CV R² (train)", "Test R²", "Test MAE (log10)", "Test RMSE (log10)"])
     best = res.iloc[1:].sort_values("CV R² (train)", ascending=False)["Model"].iloc[0]
     sample = Xte.sample(min(5000, len(Xte)), random_state=seed)
     imp = permutation_importance(fitted[best], sample, yte.loc[sample.index],

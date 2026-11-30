@@ -10,7 +10,7 @@ popularity can be predicted from information available at release.
 
 ## Run
     pip install -r requirements.txt
-    # create a file named .env containing: GOOGLE_API_KEY=your_key
+    # create a file named .env containing: GROQ_API_KEY=your_key
     streamlit run src/app.py
 
 ## Structure
