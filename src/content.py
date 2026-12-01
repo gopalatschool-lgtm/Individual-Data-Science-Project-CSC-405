@@ -544,5 +544,6 @@ def build():
               "developer publishing history, using only information available before release. "
               "Hyperparameter tuning, alternative prediction models and post-hoc genre "
               "comparisons could further improve the analysis."))
+    s.append(("p", "GitHub repository: https://github.com/gopalatschool-lgtm/Individual-Data-Science-Project-CSC-405/tree/main"))
 
     return S
