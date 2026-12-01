@@ -54,16 +54,14 @@ def ai_panel(topic, question, context):
         st.info(answer)
         st.markdown("**Your critical evaluation.** Check each recommendation against the "
                     "tables and figures before deciding. Do not simply accept the AI.")
-        summary = st.text_area("1. What did Groq recommend? (your own words)",
+        summary = st.text_area("1. What Groq recommend? ",
                                key=f"u_{topic}")
         verdict = st.radio("2. Decision", ["Accepted", "Modified", "Rejected"],
                            index=None, key=f"v_{topic}", horizontal=True)
-        evidence = st.text_area("3. What evidence did you check? (cite a number, table or "
-                                "figure from this report)", key=f"e_{topic}")
-        why = st.text_area("4. Why did you accept, modify or reject it? What is right or "
+        evidence = st.text_area("3. What evidence is checked? ", key=f"e_{topic}")
+        why = st.text_area("4. Why did we accept, modify or reject it? What is right or "
                            "wrong about the advice?", key=f"w_{topic}")
-        action = st.text_area("5. What did you change in the project (or what did you keep, "
-                              "and why)?", key=f"a_{topic}")
+        action = st.text_area("5. What did we change in the project ?", key=f"a_{topic}")
         if st.button("Save to AI log", key=f"s_{topic}"):
             entry = {"time": datetime.now().isoformat(timespec="minutes"),
                      "topic": topic, "model": model_name(), "prompt": sent,
