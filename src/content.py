@@ -59,22 +59,19 @@ def _weak(text, min_words):
 
 
 def ai_problems(e):
-    """Return a list of reasons why an AI-log entry is too thin to count as critical evaluation."""
+    """Flag AI evaluation entries that lack real substance or evidence."""
     out = []
     if e.get("decision") not in ("Accepted", "Modified", "Rejected"):
-        out.append("Choose Accepted, Modified or Rejected.")
+        out.append("Pick Accepted, Modified, or Rejected.")
     if _weak(e.get("summary"), 12):
-        out.append("What Groq recommended: summarize its main recommendations in your own "
-                   "words (at least 12 words).")
+        out.append("Summarize the main points Groq recommended in your own words.")
     ev = e.get("evidence") or ""
     if _weak(ev, 12) or not any(ch.isdigit() for ch in ev):
-        out.append("Evidence: name what you checked and cite at least one number, table or "
-                   "figure (at least 12 words).")
+        out.append("Cite actual numbers, tables, or figures from the report as evidence.")
     if _weak(e.get("justification"), 20):
-        out.append("Why: explain your reasoning for this decision (at least 20 words). "
-                   "'Good' or 'good reason' is not enough.")
+        out.append("Explain why you accepted, modified, or rejected the advice and what holds up or doesn't.")
     if _weak(e.get("action"), 5):
-        out.append("Change made: say what you changed in the project, or what you kept and why.")
+        out.append("Note what you changed in the project—or what you left as-is and why.")
     return out
 
 
@@ -138,26 +135,23 @@ def build():
     # ------------------------------------------------------------ Overview
     s = section("Overview")
     s.append(("p", f"Research question: {QUESTION}"))
-    s.append(("p", "Objectives: (1) describe how estimated ownership differs across genres, "
-              "prices and release years; (2) test associations formally; (3) measure how well "
-              "release-time information predicts ownership."))
-    s.append(("p", f"Summary: after cleaning, {n:,} games were analyzed. Review counts and "
-              "playtime have the strongest monotonic associations with ownership but arise "
-              f"after release; genre (epsilon² = {eps:.4f}) and price (rho = {r['Price']:.2f}) "
-              f"carry little information alone. The best model, {best}, reached a test R² of "
-              f"{b['Test R²']:.3f}, against {lin['Test R²']:.3f} for linear regression, so "
-              "release-time information predicts popularity only partially."))
+    s.append(("p", "Goals: (1) see how estimated ownership varies by genre, price, and release year; "
+              "(2) run formal association tests; (3) check how well release-time details predict ownership."))
+    s.append(("p", f"Summary: after cleaning, {n:,} games remained. Review counts and playtime "
+              "track closely with ownership, though both build up after release; genre "
+              f"(epsilon² = {eps:.4f}) and price (rho = {r['Price']:.2f}) barely move the needle on "
+              f"their own. {best} got the top test R² at {b['Test R²']:.3f} (vs. {lin['Test R²']:.3f} "
+              "for linear regression), so release-time info only gets us part of the way there."))
 
     # ------------------------------------------------------------ 1. Dataset
     s = section("1. Dataset overview")
-    s.append(("p", f"Source: Steam Games Dataset (Fronkon Games), {URL}. The file games.csv used "
-              f"here has {nraw:,} rows. Its header lists 39 names for 40 data fields because a "
-              "comma is missing between Discount and DLC count; repairing it gives 40 columns."))
-    s.append(("p", "Correction to the proposal: it reported 88,899 rows and 47 columns. Those "
-              "figures do not describe this file and were not produced by any cleaning step "
-              f"here. The correct raw size is {nraw:,} rows and 40 columns."))
-    s.append(("p", "Target: log10 of the midpoint of the Estimated owners range. It measures "
-              "popularity as estimated ownership, not exact sales."))
+    s.append(("p", f"Source: Steam Games Dataset (Fronkon Games), {URL}. The games.csv file here has "
+              f"{nraw:,} rows. Its header lists 39 column names for 40 fields because a comma is "
+              "missing between Discount and DLC count—fixing that gives 40 columns."))
+    s.append(("p", "Note on the proposal: it listed 88,899 rows and 47 columns, which doesn't match "
+              f"this file or any cleaning step here. The raw file actually has {nraw:,} rows and 40 columns."))
+    s.append(("p", "Target: log10 of the midpoint of the Estimated owners range. That reflects estimated "
+              "ownership brackets, not exact sales numbers."))
     defs = [("Estimated owners", "Owner range; source of the target"), ("Price", "US dollars"),
             ("Release date", "Gives release year and month"),
             ("Genres", "Comma-separated list; one indicator per major genre"),
@@ -173,10 +167,10 @@ def build():
     # ------------------------------------------------------------ 2. Cleaning
     s = section("2. Cleaning, missing values and outliers")
     table(s, log)
-    s.append(("p", f"Playtests ({removed['Playtests']:,}) are not released products. Games with "
-              "an owner range of 0 - 0 were removed because they carry no usable ownership "
-              "estimate; imputing a value would invent the target. This may bias the sample "
-              "away from very new or obscure games."))
+    s.append(("p", f"Playtests ({removed['Playtests']:,}) aren't full releases, so they come out. "
+              "Rows with an owner range of 0 - 0 have no usable ownership estimate and are dropped "
+              "rather than imputed, since guessing them would make up the target. That likely skews "
+              "the sample a bit away from brand-new or very obscure titles."))
     s.append(("h", "Missing values (raw data)"))
     table(s, missing)
     fig, ax = plt.subplots(figsize=(8, 5))
@@ -184,14 +178,13 @@ def build():
     ax.set(title="Missing values by column (raw data)", xlabel="% of raw rows missing",
            ylabel="Column")
     s.append(("fig", save(fig, "fig_missing.png"),
-              "Percentage of raw rows with a missing value, for each column that has any.",
-              "Missingness is concentrated in text and web fields that the analysis does not "
-              "use, so no rows are dropped for it. For the research question this means the "
-              "model's inputs are almost complete and the few gaps (genres, languages) are "
-              "handled explicitly rather than hidden."))
-    s.append(("p", "Treatment: missing genres are labeled Unknown (genre indicators are 0). A "
-              "language count of zero is treated as missing and filled with the median, fitted "
-              "on training data only. Unused text, URL and score-rank columns are left out."))
+              "Share of raw rows missing a value for each column with any missingness.",
+              "Most missing values sit in text and web columns we don't use anyway, so we don't "
+              "drop rows over them. For our question, model inputs are nearly complete, and the "
+              "few gaps we do see (like genres and languages) get handled directly."))
+    s.append(("p", "How we handle them: missing genres get marked as Unknown (genre flags stay 0). A "
+              "language count of 0 is treated as missing and filled with the training-set median. "
+              "Unused text, URL, and score-rank columns stay out."))
     s.append(("ai", "missing", "Evaluate this missing-value treatment and suggest changes.",
               missing.to_string(index=False)))
     s.append(("h", "Outliers (1.5 × IQR rule)"))
@@ -203,15 +196,14 @@ def build():
                xlabel="All games")
     fig.suptitle("Outliers in price, estimated owners and positive reviews")
     s.append(("fig", save(fig, "fig_outliers.png"),
-              "Box plots (log scale) of three skewed variables; points beyond the whiskers "
-              "exceed the 1.5 × IQR fence.",
-              "All three variables have long upper tails. These are plausible hit games and "
-              "premium prices, not clear errors, and hits are exactly what the research "
-              "question is about, so they are kept."))
-    s.append(("p", "Treatment: outliers are retained, since hits are central to the question. "
-              "The target is log-transformed, the tests use ranks, and tree models are less "
-              "sensitive to extreme feature values. Price extremes can still affect linear "
-              "regression."))
+              "Log-scale box plots for three skewed columns; points past the whiskers sit outside "
+              "the 1.5 × IQR fence.",
+              "All three have heavy upper tails. Those spikes look like real hit games and higher "
+              "price points rather than data bugs—and hits are the whole point of the question—so "
+              "we keep them."))
+    s.append(("p", "How we handle them: we keep outliers since big hits matter to the question. We "
+              "log-transform the target, use rank-based tests, and lean on tree models that handle "
+              "skew better than plain linear regression, where price extremes can still pull fits."))
     s.append(("ai", "cleaning", "Critique these cleaning and outlier decisions.",
               f"{log.to_string()}\n{out.to_string()}"))
 
@@ -219,9 +211,9 @@ def build():
     s = section("3. Exploratory analysis")
     s.append(("h", "Descriptive statistics (50% is the median)"))
     table(s, desc)
-    s.append(("p", f"Ownership is extremely skewed: the median is {df['owners_mid'].median():,.0f} "
-              f"but the mean is {df['owners_mid'].mean():,.0f}, and {low:.1f}% of games are in "
-              "the lowest bracket."))
+    s.append(("p", f"Ownership is heavily skewed: the median sits at {df['owners_mid'].median():,.0f} "
+              f"while the mean is {df['owners_mid'].mean():,.0f}, and {low:.1f}% of games land in "
+              "the bottom bracket."))
     s.append(("h", "Group-by: first listed genre (groups with at least 200 games)"))
     table(s, named(by_genre, "Genre"))
     s.append(("h", "Group-by: price band"))
@@ -234,30 +226,28 @@ def build():
            xlabel="Owner range midpoint", ylabel="Games (log scale)", yscale="log")
     ax.tick_params(axis="x", rotation=60)
     s.append(("fig", save(fig, "fig1_owners.png"),
-              "Count of games per owner-range midpoint (log-scaled y axis).",
-              f"{low:.1f}% of games fall in the lowest range and very few reach millions of "
-              "owners. Popularity is therefore a rare, heavy-tailed outcome, which justifies "
-              "the log10 target and rank-based tests."))
+              "Game count per owner-range midpoint on a log y-axis.",
+              f"{low:.1f}% of titles sit in the lowest bracket, while only a handful reach millions "
+              "of owners. Because popularity is so skewed and heavy-tailed, a log10 target and "
+              "rank tests make sense."))
     fig, ax = plt.subplots(figsize=(8, 4))
     by_genre["mean"].sort_values().plot.barh(ax=ax)
     ax.set(title="Mean estimated owners by first listed genre", xlabel="Mean estimated owners",
            ylabel="First listed genre")
     s.append(("fig", save(fig, "fig2_genre.png"),
-              "Mean estimated owners for each genre with at least 200 games.",
-              f"{', '.join(by_genre.index[:3])} have the highest means. Means are pulled up by "
-              "a few hits, so compare the medians in the table before ranking genres. For the "
-              "research question, genre is related to ownership but the Kruskal-Wallis effect "
-              "size (section 4) shows how much."))
+              "Mean estimated owners across genres with at least 200 games.",
+              f"{', '.join(by_genre.index[:3])} top the chart on mean owners. A few blockbuster "
+              "outliers lift those averages, so check the medians in the table too. Genre relates "
+              "to ownership, and the Kruskal-Wallis effect size in Section 4 shows how strongly."))
     fig, ax = plt.subplots(figsize=(8, 4))
     price["mean"].plot.bar(ax=ax)
     ax.set(title="Mean estimated owners by price band", xlabel="Price band (US dollars)",
            ylabel="Mean estimated owners")
     s.append(("fig", save(fig, "fig3_price.png"),
-              "Mean estimated owners within each price band.",
-              f"The highest mean is in the {price['mean'].idxmax()} band and the lowest in the "
-              f"{price['mean'].idxmin()} band. The pattern is not a straight line and does not "
-              "show that changing a price would change ownership; price is one weak signal "
-              "among many for the research question."))
+              "Mean estimated owners across price brackets.",
+              f"Mean ownership peaks in the {price['mean'].idxmax()} band and is lowest in "
+              f"{price['mean'].idxmin()}. The trend isn't monotonic and doesn't tell us what "
+              "repricing a game would do; price is just one weak signal here."))
     fig, ax = plt.subplots(figsize=(8, 4))
     hb = ax.hexbin(df["Positive"] + 1, df["owners_mid"], xscale="log", yscale="log",
                    gridsize=40, bins="log")
@@ -265,22 +255,21 @@ def build():
     ax.set(title="Positive reviews and estimated owners", xlabel="Positive reviews + 1 (log scale)",
            ylabel="Owner midpoint (log scale)")
     s.append(("fig", save(fig, "fig4_reviews.png"),
-              "Hexagonal density plot of positive review counts against estimated owners.",
-              "Games with more positive reviews tend to have more owners. Both grow with a "
-              "game's audience, so reviews are a consequence as much as a possible driver, "
-              "and they cannot be used to predict popularity at release."))
+              "Log-log hexbin plot comparing positive review counts against estimated owners.",
+              "Higher positive review counts line up with higher ownership. Since both grow as "
+              "more players buy and play a game, reviews are partly a downstream result rather "
+              "than something we can observe at launch."))
     fig, axes = plt.subplots(1, 2, figsize=(10, 4))
     yearly["count"].plot(ax=axes[0], title="Games per release year", ylabel="Games",
                          xlabel="Release year")
     yearly["mean"].plot(ax=axes[1], title="Mean owners by release year", logy=True,
                         ylabel="Mean owners (log scale)", xlabel="Release year")
     s.append(("fig", save(fig, "fig5_year.png"),
-              "Number of releases per year (left) and mean estimated owners per release year "
-              "(right).",
-              f"Releases grew sharply while mean ownership is {year_dir} in the later half of "
-              "the years than in the earlier half. Older games have had more time to gain "
-              "owners, older titles still listed may be the more successful ones, and the "
-              "latest year is incomplete, so release year partly measures time on sale."))
+              "Releases per year (left) and log-scale mean estimated owners per year (right).",
+              f"Release volume climbed fast while mean ownership is {year_dir} in the second half "
+              "of the timeline than the first. Older games have had longer to accumulate owners, "
+              "survivorship may favor older hits still listed, and the final year is partial, so "
+              "release year partly reflects exposure time."))
     s.append(("ai", "visualization", "Which visualizations best answer the research question, "
               "and what is misleading in the current ones?",
               "Charts: owner distribution (log), mean owners by genre, mean owners by price "
@@ -294,95 +283,88 @@ def build():
               "Questions: do genres differ; are price, reviews and playtime associated with it?"))
 
     s.append(("h", "Kruskal-Wallis test across genres (significance level α = 0.05)"))
-    s.append(("p", "H0 (null hypothesis): ownership has the same distribution in every "
-              "first-listed genre group."))
-    s.append(("p", "H1 (alternative hypothesis): at least one genre group tends to have higher "
-              "or lower ownership than another."))
-    s.append(("p", "Why Kruskal-Wallis is appropriate: it compares more than two independent "
-              "groups using ranks, without assuming normality or equal variances, so ANOVA is "
-              "less suitable for this extremely skewed, binned outcome. Assumption checks: the "
-              f"outcome is ordinal; each game is in one group; the {kw['groups']} groups each "
-              "have at least 200 games. Games from one developer may not be fully independent, "
-              "ties are heavy (SciPy applies a tie correction), and the test is not read as a "
-              "comparison of medians."))
+    s.append(("p", "H0 (null hypothesis): every first-listed genre group shares the same "
+              "ownership distribution."))
+    s.append(("p", "H1 (alternative hypothesis): at least one genre group tends to have higher or "
+              "lower ownership than the others."))
+    s.append(("p", "Why Kruskal-Wallis fits: it compares more than two independent groups using "
+              "ranks without requiring normality or equal variances, which fits a heavily skewed, "
+              "binned target better than ANOVA. Checks: the target is ordinal, each game falls into "
+              f"one group, and each of the {kw['groups']} groups has at least 200 games. Keep in "
+              "mind that titles from the same studio aren't strictly independent, ties are common "
+              "(SciPy adjusts for ties), and it isn't a direct test of equal medians."))
     decision = "reject H0" if kw["p"] < 0.05 else "fail to reject H0"
-    s.append(("p", f"Result: test statistic H = {kw['H']:.1f}, df = {kw['groups'] - 1}, "
-              f"{pf(kw['p'])}, n = {kw['n']:,}, epsilon² = {eps:.4f}. Decision at α = 0.05: "
-              f"{decision}."))
+    s.append(("p", f"Result: H = {kw['H']:.1f}, df = {kw['groups'] - 1}, {pf(kw['p'])}, "
+              f"n = {kw['n']:,}, epsilon² = {eps:.4f}. At α = 0.05, we {decision}."))
     if kw["p"] < 0.001:
-        raw_note = ("In this run SciPy returned exactly 0.0, which is this underflow."
+        raw_note = ("Here SciPy returned 0.0 because of underflow."
                     if kw["p"] == 0.0 else
-                    f"In this run SciPy returned p = {kw['p']:.3g}.")
-        s.append(("p", "Note on the p-value: SciPy obtains p from the chi-square distribution "
-                  "with df degrees of freedom. When H is very large the true p-value is "
-                  "smaller than the smallest positive number a computer can store (about "
-                  "1e-308), so a printed value of 0.0 is numerical underflow, not a probability "
-                  "of exactly zero. A p-value is never exactly zero, so it is reported as "
-                  f"p < 0.001. {raw_note}"))
-    s.append(("p", f"Effect size: epsilon² = {eps:.4f}, which is {eps_label(eps)} by the rule "
-              "of thumb below. Epsilon² = (H − k + 1) / (n − k) estimates the share of "
-              f"variability in ownership ranks associated with genre; here about {eps * 100:.1f}%. "
-              "Rule of thumb (Cohen's eta-squared benchmarks applied to epsilon-squared): below "
-              "0.01 negligible, 0.01 to 0.06 small, 0.06 to 0.14 moderate, 0.14 or more large. "
-              f"With n = {kw['n']:,}, even tiny differences are statistically significant, so "
-              "the p-value only says the genres are not identical; the effect size says how "
-              "much that matters."))
+                    f"Here SciPy returned p = {kw['p']:.3g}.")
+        s.append(("p", "About the p-value: SciPy evaluates the chi-square tail for df degrees of "
+                  "freedom. With a huge H, the exact p-value can dip below the smallest positive "
+                  "float (~1e-308) and print as 0.0—that's underflow, not an exact probability of "
+                  f"zero. We write p < 0.001 instead. {raw_note}"))
+    s.append(("p", f"Effect size: epsilon² = {eps:.4f} ({eps_label(eps)} under the scale below). "
+              "Epsilon² = (H − k + 1) / (n − k) estimates how much rank variance in ownership "
+              f"aligns with genre—roughly {eps * 100:.1f}% here. Scale (Cohen's eta-squared cutoffs "
+              "applied to epsilon-squared): < 0.01 negligible, 0.01 to < 0.06 small, 0.06 to < 0.14 "
+              f"moderate, >= 0.14 large. With n = {kw['n']:,}, tiny shifts become statistically "
+              "significant, so the p-value tells us genres aren't identical while epsilon² shows "
+              "how big the gap is."))
     if eps < 0.06:
-        meaning = ("genre differences are real but explain very little of the variation in "
-                   "ownership, so genre alone says little about how popular a particular game "
-                   "will be")
+        meaning = ("genre differences exist, but they account for very little of the spread in "
+                   "ownership, so genre alone won't tell you much about a game's popularity")
     else:
-        meaning = "genre explains a substantial share of the variation in ownership ranks"
-    s.append(("p", f"Interpretation: {meaning}. No post-hoc test was run, so no specific pair "
-              "of genres is claimed to differ."))
+        meaning = "genre accounts for a meaningful share of the rank variation in ownership"
+    s.append(("p", f"Takeaway: {meaning}. Because we didn't run post-hoc pairwise tests, we don't "
+              "claim specific genre pairs differ."))
 
     s.append(("h", "Spearman correlations with estimated owners"))
-    s.append(("p", "For each variable, H0: rho = 0 (no monotonic association). H1: rho ≠ 0. "
-              "Spearman uses ranks, so it suits skewed and ordinal data with outliers. It "
-              "assumes paired, independent observations and describes monotonic patterns only. "
-              "Four tests are run, so the Bonferroni level is 0.05 / 4 = 0.0125."))
+    s.append(("p", "For each variable, H0: rho = 0 (no monotonic association) against H1: rho ≠ 0. "
+              "Spearman uses ranks, making it a solid fit for skewed, ordinal data with outliers. "
+              "It assumes independent pairs and only picks up monotonic trends. Across four tests, "
+              "the Bonferroni threshold is 0.05 / 4 = 0.0125."))
     show_sp = sp.copy()
     for col in ["Spearman rho", "CI low", "CI high"]:
         show_sp[col] = show_sp[col].map("{:.3f}".format)
     show_sp["p-value"] = sp["p-value"].map(pf)
     show_sp["Reject H0"] = (sp["p-value"] < 0.0125).map({True: "Yes", False: "No"})
     table(s, show_sp)
-    s.append(("p", "Effect size: rho itself is the effect size (rule of thumb: |rho| below 0.1 "
-              "negligible, 0.1 to 0.3 weak, 0.3 to 0.5 moderate, 0.5 or more strong)."))
+    s.append(("p", "Effect size: rho itself measures strength (cutoffs: |rho| < 0.1 negligible, "
+              "0.1 to < 0.3 weak, 0.3 to < 0.5 moderate, >= 0.5 strong)."))
     for _, row in sp.iterrows():
         direction = "positive" if row["Spearman rho"] > 0 else "negative"
-        verdict = "rejects H0" if row["p-value"] < 0.0125 else "does not reject H0"
+        verdict = "rejects H0" if row["p-value"] < 0.0125 else "fails to reject H0"
         s.append(("p", f"{row['Variable']}: rho = {row['Spearman rho']:.2f} (95% CI "
                   f"{row['CI low']:.2f} to {row['CI high']:.2f}), a "
-                  f"{rho_label(row['Spearman rho'])} {direction} monotonic association; the "
-                  f"test {verdict} at the Bonferroni level."))
-    s.append(("p", "Interpretation: review counts and playtime rise with ownership because "
-              "larger audiences write more reviews of both kinds and play more in total, so "
-              "negative reviews are not a sign of failure. Price has "
-              f"a {rho_label(r['Price'])} association ({r['Price']:.2f}); any small p-value "
-              "reflects the large sample, not a large effect. None of these results shows "
-              "causation."))
+                  f"{rho_label(row['Spearman rho'])} {direction} monotonic link; it {verdict} "
+                  "at the Bonferroni cutoff."))
+    s.append(("p", "Takeaway: review counts and playtime move up with ownership because bigger "
+              "player bases generate more reviews (positive and negative) and more total hours "
+              "played, so negative reviews aren't simply a sign of a flop. Price has a "
+              f"{rho_label(r['Price'])} correlation ({r['Price']:.2f}); low p-values mostly reflect "
+              "sample size rather than strong effects, and correlation isn't causation."))
     s.append(("ai", "statistics", "Interpret these results, with effect sizes and limits.",
               f"Kruskal-Wallis: H={kw['H']:.1f}, {pf(kw['p'])}, groups=first listed genre, "
               f"epsilon^2={eps:.4f}\n{show_sp.to_string(index=False)}"))
 
     # ------------------------------------------------------------ 5. ML
     s = section("5. Machine learning")
-    s.append(("p", "Task: regression on log10 owners. Linear Regression is the interpretable "
-              "baseline. Random Forest and Gradient Boosting can capture non-linear effects and "
-              "interactions. A mean predictor is included as a reference."))
+    s.append(("p", "Setup: predicting log10 owners. Linear Regression gives an interpretable baseline; "
+              "Random Forest and Gradient Boosting add non-linearity and feature interactions; a "
+              "mean predictor serves as a basic reference."))
     s.append(("p", f"Features ({len(a.FEATURES)}): " + ", ".join(a.FEATURES) + "."))
-    s.append(("p", "Feature selection and leakage: only information broadly known at release is "
-              "used. Reviews, playtime, peak players, recommendations and scores are excluded "
-              "because they arise after release and reflect popularity itself. Tags, DLC count, "
-              "achievements, categories, developers and publishers are also left out. Caveat: "
-              "price, languages and genres are values at data collection and may have changed "
-              "after release, so some leakage may remain."))
-    s.append(("p", f"Preprocessing and split: genres become 0/1 indicators; platforms are 0/1; "
-              f"median imputation sits inside each pipeline. Random 80/20 split, seed 42 "
-              f"({m['n_train']:,} train, {m['n_test']:,} test). Stratification is not applied "
-              "to this continuous target. The best model is chosen by 3-fold cross-validation "
-              "on training data. Hyperparameters were set in advance and not tuned."))
+    s.append(("p", "Leakage check: we stick to details broadly known around release. Reviews, "
+              "playtime, peak concurrent users, recommendations, and review scores are left out "
+              "because they accumulate after release and reflect popularity itself. Tags, DLC "
+              "count, achievements, categories, developers, and publishers are excluded too. One "
+              "caveat: price, languages, and genres come from scrape time and may have shifted "
+              "after launch, leaving some possible leakage."))
+    s.append(("p", f"Prep and split: genres and platforms are encoded as 0/1 indicators, and "
+              f"median imputation runs inside each pipeline. We use a random 80/20 split with seed "
+              f"42 ({m['n_train']:,} train, {m['n_test']:,} test), without stratifying a continuous "
+              "target. Model selection uses 3-fold CV on the training set with fixed hyperparameters "
+              "rather than tuning."))
     s.append(("ai", "features", "Evaluate this feature selection for data leakage.",
               f"Features: {a.FEATURES}. Excluded: reviews, playtime, peak CCU, "
               "recommendations, scores, tags, DLC count, achievements, developers."))
@@ -393,38 +375,35 @@ def build():
     s.append(("h", "Model performance (baseline and advanced models)"))
     results = m["results"].copy()
     table(s, results.round(3))
-    s.append(("p", "Metrics: R² is the share of variance in log10 owners explained (0 equals "
-              "always predicting the training mean; negative is worse than that). MAE is the "
-              "average absolute error in log10 owners; 10^MAE is the typical multiplicative "
-              "error in owners. RMSE is also in log10 units and penalizes large errors more."))
+    s.append(("p", "Metrics: R² is the share of log10 owner variance explained (0 matches the "
+              "training mean; below 0 is worse). MAE is mean absolute error in log10 units, so "
+              "10^MAE is the typical multiplicative error in owners. RMSE is also in log10 units "
+              "and punishes big misses harder."))
     for name, rw in res.iterrows():
-        s.append(("p", f"{name}: cross-validated R² {rw['CV R² (train)']:.3f}; test R² "
-                  f"{rw['Test R²']:.3f}; MAE {rw['Test MAE (log10)']:.3f} (typical error "
-                  f"about {10 ** rw['Test MAE (log10)']:.1f}× in owners); RMSE "
-                  f"{rw['Test RMSE (log10)']:.3f}."))
+        s.append(("p", f"{name}: CV R² {rw['CV R² (train)']:.3f}; test R² {rw['Test R²']:.3f}; "
+                  f"MAE {rw['Test MAE (log10)']:.3f} (about {10 ** rw['Test MAE (log10)']:.1f}× "
+                  f"typical error in owners); RMSE {rw['Test RMSE (log10)']:.3f}."))
     gap = abs(b["CV R² (train)"] - b["Test R²"])
     s.append(("h", "Which model performed best, and why"))
-    s.append(("p", f"{best} performed best. It had the highest cross-validated R² among the "
-              "three real models (selection used training data only) and was then confirmed on "
-              f"the untouched test set: R² {b['Test R²']:.3f}, MAE {b['Test MAE (log10)']:.3f}, "
-              f"RMSE {b['Test RMSE (log10)']:.3f}. It improves on the mean predictor (R² "
-              f"{dummy['Test R²']:.3f}) by {b['Test R²'] - dummy['Test R²']:.3f} and on linear "
-              f"regression by {b['Test R²'] - lin['Test R²']:+.3f} R² "
-              f"({lin['Test MAE (log10)'] - b['Test MAE (log10)']:+.3f} lower MAE). The "
-              f"cross-validated and test R² differ by {gap:.3f}, "
-              + ("so the result is stable and not an artifact of one split."
+    s.append(("p", f"{best} came out on top. It led the real models on training CV R² and held "
+              f"up on the test set with R² {b['Test R²']:.3f}, MAE {b['Test MAE (log10)']:.3f}, "
+              f"and RMSE {b['Test RMSE (log10)']:.3f}. That beats the mean predictor's R² "
+              f"({dummy['Test R²']:.3f}) by {b['Test R²'] - dummy['Test R²']:.3f} and edges out "
+              f"linear regression by {b['Test R²'] - lin['Test R²']:+.3f} R² "
+              f"({lin['Test MAE (log10)'] - b['Test MAE (log10)']:+.3f} MAE). The {gap:.3f} "
+              "gap between CV and test R² means "
+              + ("the score holds steady rather than looking like a fluke of one split."
                  if gap < 0.02 else
-                 "a gap large enough that the test score should be read with caution.")))
+                 "it's worth treating the test number with some caution.")))
     if best != "Linear Regression (baseline)":
-        s.append(("p", "Likely reason: tree ensembles can capture non-linear effects and "
-                  "interactions (for example, a genre may matter differently depending on "
-                  "release year or price) that a linear model cannot. The improvement over "
-                  "linear regression suggests some such structure exists, but it is modest, "
-                  "so most of the variation in popularity is not captured by these features. "
-                  "Linear regression remains useful for its interpretability."))
+        s.append(("p", "Why that likely happens: tree ensembles can pick up non-linear curves and "
+                  "interactions—such as a genre's effect shifting with release year or price—that "
+                  "linear regression misses. The gain over linear regression is real, though modest, "
+                  "meaning most of the variance stays unexplained by these inputs; linear regression "
+                  "still wins on transparency."))
     else:
-        s.append(("p", "Likely reason: the extra flexibility of tree ensembles did not help, "
-                  "suggesting the release-time effects are mostly additive and weak."))
+        s.append(("p", "Why that likely happens: extra tree flexibility didn't add much, pointing to "
+                  "mostly additive, weak release-time signals."))
     fig, axes = plt.subplots(1, 2, figsize=(10, 4))
     res["Test R²"].plot.barh(ax=axes[0], title="Test R² (higher is better)", xlabel="R²")
     res["Test MAE (log10)"].plot.barh(ax=axes[1], title="Test MAE (lower is better)",
@@ -434,21 +413,20 @@ def build():
     axes[1].set_yticklabels([])
     fig.suptitle("Model comparison on the held-out test set")
     s.append(("fig", save(fig, "fig_models.png"),
-              "Test-set R² (left) and mean absolute error in log10 owners (right) for the "
-              "reference, baseline and advanced models.",
-              f"{best} performs best: R² {b['Test R²']:.3f}, MAE {b['Test MAE (log10)']:.3f}, "
-              f"RMSE {b['Test RMSE (log10)']:.3f}. That MAE corresponds to a typical error of "
-              f"a factor of about {factor:.1f} in owners. For the research question: release "
-              "information beats guessing the average, but not by much."))
+              "Held-out test R² (left) and log10 MAE (right) across the reference, baseline, "
+              "and ensemble models.",
+              f"{best} leads with test R² {b['Test R²']:.3f}, MAE {b['Test MAE (log10)']:.3f}, "
+              f"and RMSE {b['Test RMSE (log10)']:.3f}—roughly a {factor:.1f}× typical owner "
+              "error. Release details beat guessing the average, just not by a wide margin."))
     fig, ax = plt.subplots(figsize=(8, 5))
     imp.head(10).sort_values().plot.barh(ax=ax)
     ax.set(title=f"Permutation importance: {best}",
            xlabel="Drop in R² when the feature is shuffled", ylabel="Feature")
     s.append(("fig", save(fig, "fig6_importance.png"),
-              "How much test-sample R² falls when each feature is randomly shuffled (top ten).",
-              f"The largest are {top}. Importance shows what the model relies on, not what "
-              "causes popularity. Release year partly measures time on sale, and successful "
-              "games may add languages later."))
+              "Top ten features ranked by how much test R² drops when shuffled.",
+              f"Top drivers here are {top}. Permutation importance shows what the model leans "
+              "on, not what causes success—release year partly tracks time on the store, and "
+              "hits often gain languages later."))
     fig, ax = plt.subplots(figsize=(8, 4))
     ax.scatter(m["y_test"], m["pred"], s=5, alpha=0.1)
     lim = [m["y_test"].min(), m["y_test"].max()]
@@ -456,34 +434,35 @@ def build():
     ax.set(title="Predicted against actual log10 owners (dashed line = perfect)",
            xlabel="Actual log10 owners", ylabel="Predicted log10 owners")
     s.append(("fig", save(fig, "fig7_pred.png"), f"Test-set predictions from {best}.",
-              "Predictions are compressed toward the middle: the biggest hits are strongly "
-              "under-predicted. The model is not suitable for forecasting hit games, which "
-              "is the answer to the 'can we predict' half of the research question."))
+              "Predictions shrink toward the middle, missing high on big hits. So while we get a "
+              "modest baseline signal, calling hits ahead of time isn't what this model does."))
 
     s.append(("h", "Limitations of predicting popularity from release-time features"))
-    s.append(("p", f"1. Limited explanatory power. A test R² of {b['Test R²']:.3f} leaves about "
-              f"{(1 - b['Test R²']) * 100:.0f}% of the variance in log owners unexplained, and "
-              f"the typical error is a factor of about {factor:.1f} in owners."))
-    s.append(("p", "2. Missing drivers. Marketing spend, publisher and franchise reputation, "
-              "wishlists, press and streamer coverage, quality and word of mouth strongly "
-              "influence popularity but are not in the release-time features."))
-    s.append(("p", "3. Coarse features. Genre flags and counts are crude descriptions of what a "
-              "game is; tags, art style, scope and developer history are not used."))
-    s.append(("p", f"4. Hits are under-predicted. Among the {int(tail.sum()):,} test games in "
-              f"the top {tail.mean() * 100:.1f}% of ownership (log10 owners ≥ {cut:.2f}), the "
-              f"average actual value is {tail_actual:.2f} but the average prediction is "
-              f"{tail_pred:.2f}, about {10 ** (tail_actual - tail_pred):.0f} times too low."))
-    s.append(("p", "5. Possible residual leakage. Price, languages and genres were recorded at "
-              "collection time and may differ from release time; successful games tend to add "
-              "languages later."))
-    s.append(("p", "6. Noisy target. Owner ranges are broad third-party estimates; midpoints add "
-              "measurement error and cap how well any model can score."))
-    s.append(("p", "7. Random split. Training and test games come from the same years, so the "
-              "score does not show how well future releases would be predicted."))
-    s.append(("p", "8. Prediction is not causation. Feature importance does not mean changing "
-              "a feature would change popularity."))
+    s.append(("p", f"1. Low variance explained. A test R² of {b['Test R²']:.3f} leaves around "
+              f"{(1 - b['Test R²']) * 100:.0f}% of log10 owner variance unexplained, with a "
+              f"typical error around {factor:.1f}× in owners."))
+    s.append(("p", "2. Missing real-world drivers. Marketing spend, publisher/franchise clout, "
+              "wishlists, press/streamer buzz, game quality, and word of mouth matter a lot and "
+              "aren't in these release-time columns."))
+    s.append(("p", "3. Blunt features. Genre flags and basic counts are rough summaries; tags, art "
+              "direction, scope, and past studio track records aren't included."))
+    s.append(("p", f"4. Big hits get pulled down. Across the {int(tail.sum()):,} test games in "
+              f"the top {tail.mean() * 100:.1f}% of ownership (log10 owners >= {cut:.2f}), actual "
+              f"mean log10 owners is {tail_actual:.2f} vs. {tail_pred:.2f} predicted—off by roughly "
+              f"{10 ** (tail_actual - tail_pred):.0f}×."))
+    s.append(("p", "5. Possible scrape-time leakage. Price, languages, and genres reflect when the "
+              "dataset was collected, not necessarily launch day, and bigger hits tend to add "
+              "languages over time."))
+    s.append(("p", "6. Noisy target brackets. Estimated owners come in wide third-party ranges, "
+              "so midpoints add noise and cap achievable accuracy."))
+    s.append(("p", "7. Random train/test split. Train and test rows span the same years, so this "
+              "doesn't test forward-in-time forecasting on upcoming releases."))
+    s.append(("p", "8. Prediction isn't causation. A feature ranking high in importance doesn't "
+              "mean changing it would boost ownership."))
     s.append(("ai", "models", "Compare these models; what can and cannot be concluded?",
               f"{results.to_string(index=False)}\n{imp.head(10).to_string()}"))
+
+
 
     # ------------------------------------------------------------ 6. Conclusions
     s = section("6. Conclusions")
